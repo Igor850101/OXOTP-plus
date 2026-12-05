@@ -278,7 +278,6 @@
         <li><button type="button" role="tab">Overview</button></li>
         <li><button type="button" role="tab">Config</button></li>
         <li><button type="button" role="tab">+</button></li>
-        <li><button type="button" role="tab">Info</button></li>
         <li><button type="button" id="quitBtn" class="quit-btn">Quit</button></li>
       </ul>
     </nav>
@@ -322,11 +321,9 @@
         <h4 class="configTitle">Time</h4>
         <hr style="margin-top: 4px;">
 
-        <label for="timezone"><strong>Timezone (GMT)</strong></label>
-        <input type="number" id="timezone" name="timezone" min="-12" max="14" step="0.5" value="0">
-        <button type="button" id="unixButton" class="unixButton">Sync Time</button>
+        <button type="button" id="unixButton" class="unixButton">Sync time</button>
 
-        <h4 class="configTitle">Screen</h4>
+	<h4 class="configTitle">Screen</h4>
         <hr style="margin-top: 4px;">
 
         <label for="screenTimeout"><strong>Timeout (s)</strong></label>
@@ -382,29 +379,6 @@
           </select>
 
           <input type="submit" class="applyWifiButton" value="Add OTP">
-        </form>
-      </div>
-
-      <!-- Info Panel -->
-      <div role="tabpanel" hidden>
-        <h4><em>OXOTP+</em></h4>
-        <p>
-          Copyright &copy; 2024 Alex Licata <strong>@xick</strong><br>
-          Copyright &copy; 2020 Imad Mezghache
-        </p>
-        <p>Current version <strong>1.2</strong></p>
-
-        <h4>Update Firmware</h4>
-        <p>Upload the OTA firmware file to update the device.</p>
-
-        <form method="POST" action="#" enctype="multipart/form-data" id="upload_form">
-          <input type="file" name="update" id="file" style="display: none;">
-          <label id="file-input" for="file">Choose file...</label>
-          <input type="submit" class="applyWifiButton" value="Update" id="update-button" style="display: none;">
-          <br><br>
-          <div id="prg"></div>
-          <br>
-          <div id="prgbar"><div id="bar"></div></div>
         </form>
       </div>
     </section>
@@ -494,27 +468,6 @@
       .then(message => {
         showToast(message, 'success');
         setTimeout(() => location.reload(), 1500);
-      })
-      .catch(error => {
-        console.error('There was a problem with the fetch operation:', error);
-      });
-    });
-
-    // --- GMT TIMEZONE LOGIC ---
-    document.getElementById('timezone').addEventListener('change', function() {
-      const timezone = document.getElementById('timezone').value;
-      const payload = { timezone: timezone };
-
-      fetch(`${baseUrl}/timezone`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
-      })
-      .then(response => response.text())
-      .then(data => {
-        console.log(data);
       })
       .catch(error => {
         console.error('There was a problem with the fetch operation:', error);
@@ -614,14 +567,6 @@
         document.getElementById('brightness').value = data.brightness;
         document.getElementById('bg_color').value = convertToRGB888(data.bg_color);
         document.getElementById('txt_color').value = convertToRGB888(data.txt_color);
-      })
-      .catch(error => console.error('Error fetching initial values:', error));
-
-    // Fetch timezone from server
-    fetch(`${baseUrl}/timezone`)
-      .then(response => response.json())
-      .then(data => {
-        document.getElementById('timezone').value = data.timezone;
       })
       .catch(error => console.error('Error fetching initial values:', error));
 
@@ -889,42 +834,6 @@
           console.error('Error resetting device:', error);
         });
       }
-    });
-
-    // --- FIRMWARE UPDATE LOGIC ---
-    document.getElementById('file').addEventListener('change', function() {
-      document.getElementById('update-button').style.display = this.value ? 'block' : 'none';
-      const fileName = this.value.split('\\');
-      document.getElementById('file-input').textContent = fileName[fileName.length - 1] || 'Choose file...';
-    });
-
-    document.getElementById('upload_form').addEventListener('submit', function(e) {
-      e.preventDefault();
-
-      const form = document.getElementById('upload_form');
-      const data = new FormData(form);
-      const xhr = new XMLHttpRequest();
-
-      xhr.upload.addEventListener('progress', function(evt) {
-        if (evt.lengthComputable) {
-          const percent = Math.round((evt.loaded / evt.total) * 100);
-          document.getElementById('prg').textContent = 'progress: ' + percent + '%';
-          document.getElementById('bar').style.width = percent + '%';
-        }
-      }, false);
-
-      xhr.open('POST', `${baseUrl}/update`, true);
-      xhr.send(data);
-
-      xhr.onload = function() {
-        console.log('success!');
-        showToast('Firmware updated successfully!', 'success');
-      };
-
-      xhr.onerror = function() {
-        console.error('error!');
-        showToast('Error: Unable to reach the server.', 'error');
-      };
     });
 
     // --- QUIT BUTTON ---

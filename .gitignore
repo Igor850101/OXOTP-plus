@@ -45,3 +45,9 @@
 *.swp
 *.swo
 *~
+
+
+.clang-tidy
+.clangd
+compile_commands.json
+gen_compile_commands.py

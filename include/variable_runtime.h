@@ -23,13 +23,8 @@ unsigned long previousMillis = 0;
 int8_t lcd_brightness = 100;
 int timeout_ScreenOn = 180000; // 3 minutes
 
-// timezone offset (hours and minutes for local time zone from UTC)
-int8_t timezone_h = 0; 
-int8_t timezone_m = 0; 
-
 int menu_index = 0;
 
-String pin_UNLOCK = "";
 int passwordMode = 0; // 0 random, 1 fixed
 String Wifi_Mode = "AP"; // Default mode
 String Wifi_SSID = "";
