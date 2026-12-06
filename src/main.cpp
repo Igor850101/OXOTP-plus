@@ -83,20 +83,7 @@ void setup() {
 
   NVS.begin();
 
-  // OTP entries stored before digit lengths were configurable have no "D" key;
-  // pin them to the 6 digit codes they were generated with.
-  if (NVS.getInt("digits_migr") != 1) {
-    for (int i = 1; i <= maxOTPs; i++) {
-      String otpBool = "B" + String(i);
-      String otpDigits = "D" + String(i);
-      if (NVS.getInt(otpBool) == 1 && NVS.getInt(otpDigits) == 0) {
-        NVS.setInt(otpDigits, OTP_DIGITS_DEFAULT);
-      }
-    }
-    NVS.setInt("digits_migr", 1);
-  }
-
-#ifdef DEBUG
+ #ifdef DEBUG
   Serial.println("===============ESP32-OXOTP+==============");
   Serial.println("================= V 1.2 ================");
   Serial.println("===============ESP32-OXOTP+==============");
