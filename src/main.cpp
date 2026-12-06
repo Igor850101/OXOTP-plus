@@ -58,9 +58,9 @@ void OTP_screen();
 void Time_screen();
 void Wifi_screen();
 void Time_drift_screen();
-esp_err_t nvram_aes_ctr(const uint8_t *input, uint8_t *output, uint32_t len,
-                        const uint8_t key[16], uint32_t index,
-                        const char *ascii_text, uint32_t text_len);
+esp_err_t aes_ctr(const uint8_t *input, uint8_t *output, uint32_t len,
+                  const uint8_t key[16], uint32_t index, const char *ascii_text,
+                  uint32_t text_len);
 // runtime pin
 char pin[16];
 int pinLen = 0;
@@ -83,7 +83,7 @@ void setup() {
 
   NVS.begin();
 
- #ifdef DEBUG
+#ifdef DEBUG
   Serial.println("===============ESP32-OXOTP+==============");
   Serial.println("================= V 1.2 ================");
   Serial.println("===============ESP32-OXOTP+==============");
@@ -408,8 +408,8 @@ void OTP_screen() {
       String text = otpLabel + otpUser;
       size_t hmac_length = NVS.getBlobSize(String(pointer));
       if (hmac_length < 1 || hmac_length > 64) {
-	      Serial.println("Invalid data");
-	      M5.Power.powerOff();
+        Serial.println("Invalid data");
+        M5.Power.powerOff();
       }
       uint8_t hmacKey_in[hmac_length] = {};
       uint8_t hmacKey[hmac_length] = {};
@@ -430,8 +430,8 @@ void OTP_screen() {
         Serial.println("");
       }
 #endif
-      nvram_aes_ctr(hmacKey_in, hmacKey, hmac_length, key, pointer,
-                    text.c_str(), text.length());
+      aes_ctr(hmacKey_in, hmacKey, hmac_length, key, pointer, text.c_str(),
+              text.length());
 #ifdef DEBUG
       if (ct > pt) {
         Serial.print("HMAC2: ");
@@ -868,10 +868,7 @@ bool validate_jsondata() {
   }
   if (jsondata["data"].size() != hmac_length)
     return false;
-  /*  if (!jsondata["label"].isString() || jsondata["label"].length() > 64)
-      return false;
-    if (!jsondata["user"].isString() || jsondata["user"].length() > 64)
-      return false;*/
+
   return true;
 }
 
@@ -886,10 +883,6 @@ bool validate_size() {
 }
 
 void web_server() {
-  //----- start server
-  server.enableCORS();
-  server.enableCrossOrigin();
-
   // ---- Captive Portal Detection URLs ----
   // These URLs are checked by devices to detect captive portals
 
@@ -953,10 +946,10 @@ void web_server() {
       return;
     }
     int hmac_length = jsondata["hmac_length"];
-      if (hmac_length < 1 || hmac_length > 64) {
-	      Serial.println("Invalid data");
-	      M5.Power.powerOff();
-      }
+    if (hmac_length < 1 || hmac_length > 64) {
+      server.send(503, "Invalid data");
+      return;
+    }
     uint8_t hmacKey[hmac_length] = {};
     int j = 0;
     int k = 0;
@@ -965,7 +958,11 @@ void web_server() {
     {
       String s1 = jsondata["label"];
       String s2 = jsondata["user"];
-      text = s1 + s2;
+      if (s1.length() > 64 || s2.length() > 64) {
+        server.send(503, "Invalid data");
+        return;
+      }
+      text = s1 + String("/") + s2;
     }
 
 #ifdef DEBUG
@@ -981,8 +978,8 @@ void web_server() {
     for (int i = 0; i < hmac_length; i++) {
       hmacKey_in[i] = (uint8_t)jsondata["data"][i];
     }
-    nvram_aes_ctr((const uint8_t *)hmacKey_in, hmacKey, hmac_length, key, id,
-                  text.c_str(), text.length());
+    aes_ctr((const uint8_t *)hmacKey_in, hmacKey, hmac_length, key, id,
+            text.c_str(), text.length());
 #ifdef DEBUG
     Serial.print("HMAC2: ");
     for (int i = 0; i < hmac_length; i++) {
@@ -1188,17 +1185,6 @@ void web_server() {
     jsondata.clear();
     deserializeJson(jsondata, server.arg(0));
 
-    if (!jsondata["brightness"].isNull()) {
-      int _brightness = jsondata["brightness"];
-      // clamp the brightness value between 10 and 255
-      _brightness = constrain(_brightness, 10, 255);
-      M5.Lcd.setBrightness(_brightness);
-      lcd_brightness = _brightness;
-
-      // save the brightness value to the NVS
-      NVS.setInt("lcd_brightness", _brightness);
-    }
-
     if (!jsondata["timeout"].isNull()) {
       int _timeout = jsondata["timeout"];
       if (_timeout <= 0) {
@@ -1212,18 +1198,6 @@ void web_server() {
 #ifdef DEBUG
       Serial.println("timeout_ScreenOn: " + String(timeout_ScreenOn));
 #endif
-
-      if (!jsondata["bg_color"].isNull()) {
-        bg_color = jsondata["bg_color"];
-        NVS.setInt("bg_color", bg_color);
-      }
-
-      if (!jsondata["txt_color"].isNull()) {
-        txt_color = jsondata["txt_color"];
-        NVS.setInt("txt_color", txt_color);
-      }
-      M5.Lcd.fillScreen(bg_color);
-      M5.Lcd.setTextColor(txt_color, bg_color);
     }
 
     server.send(200, "text/html", "OK");
@@ -1233,12 +1207,8 @@ void web_server() {
   server.on("/getScreen", HTTP_GET, []() {
     jsondata.clear();
 
-    jsondata["brightness"] = lcd_brightness;
     int _timeout = timeout_ScreenOn == UINT32_MAX ? 0 : timeout_ScreenOn / 1000;
-    jsondata["timeout"] = _timeout
-
-    jsondata["bg_color"] = bg_color;
-    jsondata["txt_color"] = txt_color;
+    jsondata["timeout"] = _timeout;
 
     String dataout = "";
     serializeJson(jsondata, dataout);
@@ -1332,8 +1302,8 @@ void Wifi_screen() {
   }
 
   if (Wifi_PASSWORD.length() < 1 || Wifi_PASSWORD.length() > 64) {
-	  Serial.println("Invalid data");
-	  M5.Power.powerOff();
+    Serial.println("Invalid data");
+    M5.Power.powerOff();
   }
   char password[Wifi_PASSWORD.length() + 1];
   Wifi_PASSWORD.toCharArray(password, Wifi_PASSWORD.length() + 1);
@@ -1902,8 +1872,8 @@ static uint32_t murmurhash3_32(const char *key, uint32_t len, uint32_t seed) {
  * Generates the deterministic 16-byte IV block.
  */
 #include "secret.h"
-void generate_nvram_iv(uint8_t out_iv[16], uint32_t index,
-                       const char *ascii_text, uint32_t text_len) {
+void generate_iv(uint8_t out_iv[16], uint32_t index, const char *ascii_text,
+                 uint32_t text_len) {
   const uint8_t pepper[8] = PEPPER;
   uint32_t text_hash = murmurhash3_32(ascii_text, text_len, SEED);
 
@@ -1912,14 +1882,13 @@ void generate_nvram_iv(uint8_t out_iv[16], uint32_t index,
   memcpy(&out_iv[8], pepper, 8);
 }
 
-
 /**
- * Using AES-CTR without auth because we don't care if HMAC is overwritten, it will just then return wrong TOTP
- * This is not primary device for OTP
+ * Using AES-CTR without auth because we don't care if HMAC is overwritten, it
+ * will just then return wrong TOTP This is not primary device for OTP
  */
-esp_err_t nvram_aes_ctr(const uint8_t *input, uint8_t *output, uint32_t len,
-                        const uint8_t key[16], uint32_t index,
-                        const char *ascii_text, uint32_t text_len) {
+esp_err_t aes_ctr(const uint8_t *input, uint8_t *output, uint32_t len,
+                  const uint8_t key[16], uint32_t index, const char *ascii_text,
+                  uint32_t text_len) {
   mbedtls_aes_context aes_ctx;
   mbedtls_aes_init(&aes_ctx);
 
@@ -1933,7 +1902,7 @@ esp_err_t nvram_aes_ctr(const uint8_t *input, uint8_t *output, uint32_t len,
 
   // Generate our temporary IV based on row layout
   uint8_t iv[16];
-  generate_nvram_iv(iv, index, ascii_text, text_len);
+  generate_iv(iv, index, ascii_text, text_len);
 
   // Tracking variables required by Mbed TLS for stream positions
   size_t nc_off = 0;

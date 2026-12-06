@@ -321,15 +321,6 @@
         <label for="screenTimeout"><strong>Timeout (s)</strong></label>
         <input type="number" id="screenTimeout" name="screenTimeout" min="0" max="9999" step="5" value="0">
 
-        <label for="brightness"><strong>Brightness</strong></label>
-        <input type="range" id="brightness" name="brightness" min="15" max="255" value="100">
-
-        <label for="bg_color"><strong>Background Color</strong></label>
-        <input type="color" id="bg_color" name="bg_color" value="#000000">
-
-        <label for="txt_color"><strong>Text Color</strong></label>
-        <input type="color" id="txt_color" name="txt_color" value="#ffffff">
-
         <button type="button" id="setScreenSettings" class="unixButton">Set Screen Settings</button>
 
         <hr style="margin-top: 3rem;">
@@ -524,15 +515,9 @@
 
     document.getElementById('setScreenSettings').addEventListener('click', function() {
       const screenTimeout = document.getElementById('screenTimeout').value;
-      const brightness = document.getElementById('brightness').value;
-      const txtColor = document.getElementById('txt_color').value;
-      const bgColor = document.getElementById('bg_color').value;
 
       const payload = {
         timeout: screenTimeout,
-        brightness: brightness,
-        bg_color: convertToRGB565(bgColor),
-        txt_color: convertToRGB565(txtColor)
       };
 
       fetch(`${baseUrl}/setScreen`, {
@@ -556,9 +541,6 @@
       .then(response => response.json())
       .then(data => {
         document.getElementById('screenTimeout').value = data.timeout;
-        document.getElementById('brightness').value = data.brightness;
-        document.getElementById('bg_color').value = convertToRGB888(data.bg_color);
-        document.getElementById('txt_color').value = convertToRGB888(data.txt_color);
       })
       .catch(error => console.error('Error fetching initial values:', error));
 
