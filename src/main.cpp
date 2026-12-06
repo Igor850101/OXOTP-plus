@@ -1745,7 +1745,6 @@ void PIN_screen() {
 // ---- State -----------------------------------------------------------
 char flashDigit = 'x';  // digit currently shown in the middle
 uint32_t lastFlash = 0; // millis() when current flash started
-bool show_pin = false;
 
 // Manual press/release edge detection (no library click handlers)
 bool btnDown = false;     // currently physically pressed?
@@ -1760,11 +1759,7 @@ void drawPin() {
   // Top: number of digits entered so far (printf overwrites in place)
   M5.Lcd.setCursor(0, 2);
   M5.Lcd.setTextSize(1);
-  if (show_pin) {
-    M5.Lcd.printf("Digits: %s", pin);
-  } else {
-    M5.Lcd.printf("Digits: %d", pinLen);
-  }
+  M5.Lcd.printf("Digits: %d", pinLen);
 
   // Middle: large random digit
   M5.Lcd.setCursor(40, 18);
@@ -1774,7 +1769,7 @@ void drawPin() {
   // Bottom: hint
   M5.Lcd.setTextSize(1);
   M5.Lcd.setCursor(0, 52);
-  M5.Lcd.printf("A=add  C=show_pin/shuffle  Dbl=done");
+  M5.Lcd.printf("A=add  B=shuffle  Dbl-A=done");
   if (shuffled) {
     M5.Lcd.setCursor(0, 70);
     M5.Lcd.setTextSize(2);
@@ -1834,7 +1829,6 @@ void enterPin() {
   }
 
   if (M5.BtnB.wasPressed()) {
-    show_pin = !show_pin;
     M5.Lcd.fillRect(0, 0, screen_x, toolbar_height, bg_color);
     previousMillis = currentMillis;
     s_ind = 0;
