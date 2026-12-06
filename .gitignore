@@ -51,3 +51,5 @@
 .clangd
 compile_commands.json
 gen_compile_commands.py
+secret.h
+!secret.h.example

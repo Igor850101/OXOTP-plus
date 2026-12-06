@@ -12,14 +12,15 @@
 
 #include "HardwareSerial.h"
 #include "esp32-hal.h"
+#include "http_parser.h"
+#include "mbedtls/aes.h"
+#include "mbedtls/md.h"
 #include <Arduino.h>
 
 #define maxOTPs 30 // max OTP can hande OXOTP
 // #define timeout_ScreenOn 180000            // The time at which the OXOTP
 // shutdown after inactivity
 
-String random_letters = "AEF2345689"; // This string contains the characters
-                                      // used to generate the wifi password
 #include "ArduinoNvs.h"
 #include <ArduinoJson.h>
 #include <DNSServer.h>
@@ -57,14 +58,14 @@ void OTP_screen();
 void Time_screen();
 void Wifi_screen();
 void Time_drift_screen();
-
+esp_err_t nvram_aes_ctr(const uint8_t *input, uint8_t *output, uint32_t len,
+                        const uint8_t key[16], uint32_t index,
+                        const char *ascii_text, uint32_t text_len);
 // runtime pin
 char pin[16];
 int pinLen = 0;
-union {
-  uint32_t chipId32 = 0;
-  uint8_t chipId8[4];
-} chipId;
+char mac_str[17];
+uint8_t key[16];
 
 void setup() {
   Serial.begin(115200);
@@ -72,15 +73,13 @@ void setup() {
     ;
 
   uint64_t mac = ESP.getEfuseMac();
-  for (int i = 0; i < 17; i += 8) {
-    chipId.chipId32 |= ((mac >> (40 - i)) & 0xff) << i;
-  }
+  sprintf(mac_str, "%012llX", mac);
 
   auto cfg = M5.config();
   M5.begin(cfg);
   M5.Rtc.setSystemTimeFromRtc(0);
 
-  srand(time(0) + chipId.chipId32);
+  srand(time(0) + (uint32_t)mac);
 
   NVS.begin();
 
@@ -229,27 +228,6 @@ PROGMEM const unsigned char OTP_bits[4][48] = {
      0xbe, 0xef, 0xfb, 0x06, 0xe0, 0xf9, 0xfe, 0xff, 0xf8,
      0xfe, 0x7f, 0xf8, 0xfe, 0x3f, 0xf8, 0x00, 0x00, 0xf8}};
 
-// Bluetooth rune, drawn bare (no tab frame) so it reads as a status indicator
-// next to the battery rather than as another menu tab.
-#define bt_icon_width 7
-#define bt_icon_height 13
-
-PROGMEM const unsigned char BT_bits[13] = {
-    0x08, // ...#...
-    0x18, // ...##..
-    0x28, // ...#.#.
-    0x49, // #..#..#
-    0x2a, // .#.#.#.
-    0x1c, // ..###..
-    0x08, // ...#...
-    0x1c, // ..###..
-    0x2a, // .#.#.#.
-    0x49, // #..#..#
-    0x28, // ...#.#.
-    0x18, // ...##..
-    0x08  // ...#...
-};
-
 #define wait_icon_width 40
 #define wait_icon_height 40
 static unsigned char wait_icon[] = {
@@ -360,7 +338,6 @@ bool switchscreen() {
     }
     showmenu();
     drawBattery();
-    // M5.Speaker.tone(4000, 100);
     return true;
   }
 #ifdef ARDUINO_M5STICK_C
@@ -379,7 +356,6 @@ bool switchscreen() {
     }
     showmenu();
     drawBattery();
-    // M5.Speaker.tone(4000, 100);
     return true;
   }
   showmenu();
@@ -426,8 +402,7 @@ void OTP_screen() {
         firstloadScreen = false;
       }
     } else {
-      // short press cycles through the stored OTPs, a long press types the
-      // displayed code over BLE, so the two must not both fire on one press
+      // short press cycles through the stored OTPs
       if (M5.BtnA.wasClicked() | firstloadScreen) {
         bool search = true;
         previousMillis = millis();
@@ -441,9 +416,17 @@ void OTP_screen() {
         M5.Speaker.tone(7000, 100);
       }
 
+      String otpUser = NVS.getString(String("U") + String(pointer));
+      String otpLabel = NVS.getString(String("L") + String(pointer));
+      String text = otpLabel + otpUser;
       size_t hmac_length = NVS.getBlobSize(String(pointer));
+      if (hmac_length < 1 || hmac_length > 64) {
+	      Serial.println("Invalid data");
+	      M5.Power.powerOff();
+      }
+      uint8_t hmacKey_in[hmac_length] = {};
       uint8_t hmacKey[hmac_length] = {};
-      NVS.getBlob(String(pointer), hmacKey, hmac_length);
+      NVS.getBlob(String(pointer), hmacKey_in, hmac_length);
       int otpDigits = getOTPDigits(pointer);
       int j = 0;
       int k = 0;
@@ -451,20 +434,17 @@ void OTP_screen() {
 #ifdef DEBUG
       static time_t pt = 0;
       if (ct > pt) {
+        Serial.print("Text: ");
+        Serial.println(text);
         Serial.print("HMAC1: ");
         for (int i = 0; i < hmac_length; i++) {
-          Serial.printf("%02X ", hmacKey[i]);
+          Serial.printf("%02X ", hmacKey_in[i]);
         }
         Serial.println("");
       }
 #endif
-      for (int i = 0; i < hmac_length; i++) {
-        hmacKey[i] = (hmacKey[i] ^ chipId.chipId8[k++]) - (uint8_t)pin[j++];
-        if (j > pinLen)
-          j = 0;
-        if (k > 3)
-          k = 0;
-      }
+      nvram_aes_ctr(hmacKey_in, hmacKey, hmac_length, key, pointer,
+                    text.c_str(), text.length());
 #ifdef DEBUG
       if (ct > pt) {
         Serial.print("HMAC2: ");
@@ -881,6 +861,43 @@ void sync_time_wifi() {
   disconnect_wifi();
 }
 
+bool validate_jsondata() {
+  if (!jsondata["id"].is<int>())
+    return false;
+  if (!jsondata["label"].is<String>())
+    return false;
+  if (!jsondata["user"].is<String>())
+    return false;
+  if (!jsondata["data"].is<JsonArray>())
+    return false;
+
+  int hmac_length = jsondata["hmac_length"];
+  if (hmac_length > 64 || hmac_length < 5) {
+    return false;
+  }
+  int id = jsondata["id"];
+  if (id < 1 || id > 30) {
+    return false;
+  }
+  if (jsondata["data"].size() != hmac_length)
+    return false;
+  /*  if (!jsondata["label"].isString() || jsondata["label"].length() > 64)
+      return false;
+    if (!jsondata["user"].isString() || jsondata["user"].length() > 64)
+      return false;*/
+  return true;
+}
+
+#define MAX_CONTENT_LENGTH 400
+bool validate_size() {
+  String body = server.arg(0);
+  if (body.length() > MAX_CONTENT_LENGTH) {
+    server.send(413, "text/plain", "Payload Too Large");
+    return false;
+  }
+  return true;
+}
+
 void web_server() {
   //----- start server
   server.enableCORS();
@@ -916,7 +933,6 @@ void web_server() {
 
   // Route for serving the zipped HTML page
   server.on("/", HTTP_GET, []() {
-    previousMillis = millis();
     server.sendHeader("Content-Encoding", "gzip");
     server.send_P(200, "text/html", index_html_gz, sizeof(index_html_gz));
   });
@@ -940,29 +956,46 @@ void web_server() {
   // preflight OPTIONS request for the /add endpoint
   server.on("/add", HTTP_OPTIONS, []() { server.send(200); });
   server.on("/add", HTTP_POST, []() {
-    jsondata.clear();
+    if (!validate_size())
+      return;
     previousMillis = millis();
+    jsondata.clear();
     deserializeJson(jsondata, server.arg(0));
+    if (!validate_jsondata()) {
+      server.send(503);
+      return;
+    }
     int hmac_length = jsondata["hmac_length"];
+      if (hmac_length < 1 || hmac_length > 64) {
+	      Serial.println("Invalid data");
+	      M5.Power.powerOff();
+      }
     uint8_t hmacKey[hmac_length] = {};
     int j = 0;
     int k = 0;
+    int id = jsondata["id"];
+    String text;
+    {
+      String s1 = jsondata["label"];
+      String s2 = jsondata["user"];
+      text = s1 + s2;
+    }
 
 #ifdef DEBUG
+    Serial.print("Text: ");
+    Serial.println(text);
     Serial.print("HMAC1: ");
     for (int i = 0; i < hmac_length; i++) {
       Serial.printf("%02X ", (uint8_t)jsondata["data"][i]);
     }
     Serial.println("");
 #endif
+    uint8_t hmacKey_in[hmac_length] = {};
     for (int i = 0; i < hmac_length; i++) {
-      hmacKey[i] = ((uint8_t)jsondata["data"][i] + (uint8_t)pin[j++]) ^
-                   chipId.chipId8[k++];
-      if (j > pinLen)
-        j = 0;
-      if (k > 3)
-        k = 0;
+      hmacKey_in[i] = (uint8_t)jsondata["data"][i];
     }
+    nvram_aes_ctr((const uint8_t *)hmacKey_in, hmacKey, hmac_length, key, id,
+                  text.c_str(), text.length());
 #ifdef DEBUG
     Serial.print("HMAC2: ");
     for (int i = 0; i < hmac_length; i++) {
@@ -971,21 +1004,17 @@ void web_server() {
     Serial.println("");
 #endif
 
-    int id = jsondata["id"];
-
     String otpBool = jsondata["id"];
     otpBool = "B" + otpBool;
 
     if (NVS.getInt(otpBool) == 0) {
-
-      NVS.setInt(otpBool, 1);
-
       String otpUser = jsondata["id"];
       otpUser = "U" + otpUser;
-      NVS.setString(otpUser, jsondata["user"]);
-
       String otpLabel = jsondata["id"];
       otpLabel = "L" + otpLabel;
+
+      NVS.setInt(otpBool, 1);
+      NVS.setString(otpUser, jsondata["user"]);
       NVS.setString(otpLabel, jsondata["label"]);
 
       String otpDigits = jsondata["id"];
@@ -994,6 +1023,20 @@ void web_server() {
                  normalizeOTPDigits(jsondata["digits"] | OTP_DIGITS_DEFAULT));
 
       NVS.setBlob(jsondata["id"], hmacKey, hmac_length);
+#ifdef DEBUG
+      Serial.println("");
+      Serial.print("Save HMAC2: ");
+      for (int i = 0; i < hmac_length; i++) {
+        Serial.printf("%02X ", hmacKey[i]);
+      }
+      Serial.println("");
+      NVS.getBlob(jsondata["id"], hmacKey, hmac_length);
+      Serial.print("Read HMAC2: ");
+      for (int i = 0; i < hmac_length; i++) {
+        Serial.printf("%02X ", hmacKey[i]);
+      }
+      Serial.println("");
+#endif
 
       server.send(200, " text/html", "OK");
 
@@ -1007,6 +1050,8 @@ void web_server() {
   server.on("/delete", HTTP_OPTIONS, []() { server.send(200); });
 
   server.on("/delete", HTTP_POST, []() {
+    if (!validate_size())
+      return;
     previousMillis = millis();
     jsondata.clear();
 
@@ -1037,6 +1082,8 @@ void web_server() {
   // handle preflight OPTIONS request
   server.on("/unix", HTTP_OPTIONS, []() { server.send(200); });
   server.on("/unix", HTTP_POST, []() {
+    if (!validate_size())
+      return;
     previousMillis = millis();
     jsondata.clear();
 
@@ -1058,7 +1105,6 @@ void web_server() {
   //----------------getOTPs--------------              get the OXOTP list
   server.on("/getOTPs", HTTP_GET, []() {
     previousMillis = millis();
-
     jsondata.clear();
     int json_counter = 0;
     JsonArray data = jsondata["OTPs"].to<JsonArray>();
@@ -1089,7 +1135,8 @@ void web_server() {
   server.on("/setWifi", HTTP_OPTIONS, []() { server.send(200); });
 
   server.on("/setWifi", HTTP_POST, []() {
-    previousMillis = millis();
+    if (!validate_size())
+      return;
     jsondata.clear();
     deserializeJson(jsondata, server.arg(0));
 
@@ -1111,23 +1158,15 @@ void web_server() {
       Wifi_PASSWORD = _pass;
     }
 
-    if (!jsondata["passwordMode"].isNull()) {
-      int _passMode = jsondata["passwordMode"];
-      NVS.setInt("passwordMode", _passMode);
-      passwordMode = _passMode;
-    }
-
     server.send(200, "text/html", "OK");
   });
 
-  // endpoint for get the current wifi settings (mode, ssid, passwordMode)
+  // endpoint for get the current wifi settings (mode, ssid)
   server.on("/getWifi", HTTP_GET, []() {
-    previousMillis = millis();
     jsondata.clear();
 
     jsondata["mode"] = NVS.getString("wifiMode");
     jsondata["ssid"] = NVS.getString("wifi_ssid");
-    jsondata["passwordMode"] = NVS.getInt("passwordMode", 1);
 
     String dataout = "";
     serializeJson(jsondata, dataout);
@@ -1137,7 +1176,6 @@ void web_server() {
 
   // Get Battery Level and Charging Status
   server.on("/getBattery", HTTP_GET, []() {
-    previousMillis = millis();
     jsondata.clear();
 
     float voltage = M5.Power.getBatteryVoltage();
@@ -1158,7 +1196,8 @@ void web_server() {
   server.on("/setScreen", HTTP_OPTIONS, []() { server.send(200); });
 
   server.on("/setScreen", HTTP_POST, []() {
-    previousMillis = millis();
+    if (!validate_size())
+      return;
     jsondata.clear();
     deserializeJson(jsondata, server.arg(0));
 
@@ -1205,12 +1244,11 @@ void web_server() {
 
   // Get the current LCD Brightness and timeout in seconds
   server.on("/getScreen", HTTP_GET, []() {
-    previousMillis = millis();
     jsondata.clear();
 
     jsondata["brightness"] = lcd_brightness;
     int _timeout = timeout_ScreenOn == UINT32_MAX ? 0 : timeout_ScreenOn / 1000;
-    jsondata["timeout"] = timeout_ScreenOn / 1000;
+    jsondata["timeout"] = _timeout
 
     jsondata["bg_color"] = bg_color;
     jsondata["txt_color"] = txt_color;
@@ -1227,8 +1265,9 @@ void web_server() {
   server.on("/factoryReset", HTTP_OPTIONS, []() { server.send(200); });
 
   server.on("/factoryReset", HTTP_POST, []() {
+    if (!validate_size())
+      return;
     jsondata.clear();
-    previousMillis = millis();
     deserializeJson(jsondata, server.arg(0));
     String data1 = jsondata["data"];
 
@@ -1258,23 +1297,15 @@ int wifi_ap_mode(const char *ssid, const char *pass) {
   String pass_str = (pass == NULL) ? String("") : String(pass);
 
   if (pass == NULL || pass_str.length() == 0) {
+    pass_str.reserve(10);
     pass_str = "";
-    pass_str.reserve(8);
 
-    // Prefer the project's existing Wi-Fi password alphabet.
-    const char *alphabet = random_letters.c_str();
-    int alphabet_len = random_letters.length();
+    static const char pass_chars[] =
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    int alphabet_len = (int)(sizeof(pass_chars) - 1);
 
-    // Fallback if random_letters is somehow empty.
-    if (alphabet_len == 0) {
-      static const char pass_chars[] =
-          "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-      alphabet = pass_chars;
-      alphabet_len = (int)(sizeof(pass_chars) - 1);
-    }
-
-    for (int i = 0; i < 8; i++) {
-      pass_str += alphabet[random(0, alphabet_len - 1)];
+    for (int i = 0; i < 10; i++) {
+      pass_str += pass_chars[random(0, alphabet_len)];
     }
   }
 
@@ -1297,12 +1328,7 @@ void Wifi_screen() {
   // -------  GET THE WIFI SETTINGS --------- //
   String pass_static = ""; // Default password
   pass_static = NVS.getString("wifi_password");
-  if (pass_static == "") {
-    pass_static = "1A2B3C4D5E"; // fallback to an unsecure password
-  }
 
-  // 0 : random password mode, 1 : static password mode
-  passwordMode = NVS.getInt("passwordMode");
   Wifi_Mode = NVS.getString("wifiMode"); // Default mode
 
   if (Wifi_Mode == "") {
@@ -1311,13 +1337,17 @@ void Wifi_screen() {
 
   if (Wifi_Mode == "AP") {
     const char *pass = NULL;
-    if (passwordMode != 0)
+    if (pass_static.length() > 0)
       pass = pass_static.c_str();
     wifi_ap_mode(NULL, pass);
   } else {
     Wifi_SSID = NVS.getString("wifi_ssid");
   }
 
+  if (Wifi_PASSWORD.length() < 1 || Wifi_PASSWORD.length() > 64) {
+	  Serial.println("Invalid data");
+	  M5.Power.powerOff();
+  }
   char password[Wifi_PASSWORD.length() + 1];
   Wifi_PASSWORD.toCharArray(password, Wifi_PASSWORD.length() + 1);
 
@@ -1340,22 +1370,37 @@ display_wifi: // used with goto for temporary WiFi AP mode
     // If the connection failed, fallback to AP mode
     if (!connected) {
       const char *pass = NULL;
-      if (passwordMode != 0)
+      if (pass_static.length() > 0)
         pass = pass_static.c_str();
       wifi_ap_mode(NULL, pass);
       // Start DNS server for captive portal
       dnsServer.start(DNS_PORT, "*", WiFi.softAPIP());
       _dnsStarted = true;
+#ifdef DEBUG
       Serial.println("Captive portal DNS started (fallback)");
+#endif
     }
   }
 
-  // use mdns to resolve the hostname
-  if (MDNS.begin("oxotp")) { // http://esp32.local
-    Serial.println("mDNS responder started");
+  // use random mdns to resolve the hostname
+  String name = "T";
+  static const char _chars[] = "CDEFXRTLSUVPCNM";
+  int alphabet_len = (int)(sizeof(_chars) - 1);
+
+  for (int i = 0; i < 4; i++) {
+    name += _chars[random(0, alphabet_len)];
+  }
+
+  if (MDNS.begin(name)) {
+#ifdef DEBUG
+    Serial.print("mDNS responder started with ");
+    Serial.println(name);
+#endif
     _mdnsStarted = true;
   } else {
+#ifdef DEBUG
     Serial.println("Error setting up mDNS responder!");
+#endif
     _mdnsStarted = false;
   }
 
@@ -1401,7 +1446,7 @@ display_wifi: // used with goto for temporary WiFi AP mode
     }
   } else {
     if (_mdnsStarted) {
-      M5.Lcd.print("goto: OXOTP.local");
+      M5.Lcd.print(String("goto: ") + name + String(".local"));
     } else {
       M5.Lcd.print(WiFi.localIP().toString());
     }
@@ -1416,6 +1461,15 @@ display_wifi: // used with goto for temporary WiFi AP mode
     }
     if (M5.BtnA.wasClicked()) { // temporary enable WiFi AP
       wifi_ap_mode(NULL, NULL);
+      if (_mdnsStarted) {
+        MDNS.end();
+        _mdnsStarted = false;
+      }
+      if (_dnsStarted) {
+        dnsServer.stop();
+        _dnsStarted = false;
+      }
+      server.stop();
       goto display_wifi; // not very beautiful, but
     }
     // Process DNS requests for captive portal
@@ -1425,6 +1479,15 @@ display_wifi: // used with goto for temporary WiFi AP mode
     server.handleClient();
   }
   // Cleanup when leaving screen
+  if (_mdnsStarted) {
+    MDNS.end();
+    _mdnsStarted = false;
+  }
+  if (_dnsStarted) {
+    dnsServer.stop();
+    _dnsStarted = false;
+  }
+  server.stop();
   disconnect_wifi();
 }
 
@@ -1661,6 +1724,8 @@ void shuffle_char(char *arr, size_t sz) {
 }
 
 void PIN_screen() {
+  int derive_key_mbedtls_hkdf(const char *pin, const char *mac,
+                              unsigned char *out_key);
   int lastLen = -1;
   pinLen = 0;
   pin[0] = '\0';
@@ -1679,6 +1744,11 @@ void PIN_screen() {
   Serial.print("PIN = ");
   Serial.println(pin);
 #endif
+  if (derive_key_mbedtls_hkdf(pin, mac_str, key)) {
+    Serial.println("Can't derive key");
+    M5.Power.powerOff();
+  }
+  memset(pin, 0, sizeof(pin));
 }
 
 // ---- Timing -----------------------------------------------------------
@@ -1762,7 +1832,8 @@ void enterPin() {
       if (now - lastRelease < DOUBLE_MS) { // 2nd release within window
         pin_done = true; // double-press => finish, append nothing
         lastRelease = 0; // reset so a fresh press can start
-        pinLen--;        // remove single click
+        if (pinLen > 0)
+          pinLen--; // remove single click
         finish();
       } else { // isolated release => single click
         if (pinLen < sizeof(pin) - 1) {
@@ -1795,4 +1866,141 @@ void enterPin() {
   }
 
   drawPin(); // redraw every loop (printf overwrites)
+}
+
+/**
+ * MurmurHash3 32-bit mix function for variable-length text hashing.
+ * Optimized for alignment-safe reading on the ESP32.
+ */
+static uint32_t murmurhash3_32(const char *key, uint32_t len, uint32_t seed) {
+  uint32_t h = seed;
+  uint32_t c1 = 0xcc9e2d51;
+  uint32_t c2 = 0x1b873593;
+
+  int nblocks = len / 4;
+  // Using safe byte copying to prevent unaligned reading exceptions
+  for (int i = 0; i < nblocks; i++) {
+    uint32_t k;
+    memcpy(&k, key + (i * 4), 4);
+
+    k *= c1;
+    k = (k << 15) | (k >> 17);
+    k *= c2;
+
+    h ^= k;
+    h = (h << 13) | (h >> 19);
+    h = h * 5 + 0xe6546b64;
+  }
+
+  const uint8_t *tail = (const uint8_t *)(key + nblocks * 4);
+  uint32_t k1 = 0;
+  switch (len & 3) {
+  case 3:
+    k1 ^= tail[2] << 16;
+  case 2:
+    k1 ^= tail[1] << 8;
+  case 1:
+    k1 ^= tail[0];
+    k1 *= c1;
+    k1 = (k1 << 15) | (k1 >> 17);
+    k1 *= c2;
+    h ^= k1;
+  };
+
+  h ^= len;
+  h ^= h >> 16;
+  h *= 0x85ebca6b;
+  h ^= h >> 13;
+  h *= 0xc2b2ae35;
+  h ^= h >> 16;
+
+  return h;
+}
+
+/**
+ * Generates the deterministic 16-byte IV block.
+ */
+#include "secret.h"
+void generate_nvram_iv(uint8_t out_iv[16], uint32_t index,
+                       const char *ascii_text, uint32_t text_len) {
+  const uint8_t pepper[8] = PEPPER;
+  uint32_t text_hash = murmurhash3_32(ascii_text, text_len, SEED);
+
+  memcpy(&out_iv[0], &index, sizeof(index));
+  memcpy(&out_iv[4], &text_hash, sizeof(text_hash));
+  memcpy(&out_iv[8], pepper, 8);
+}
+
+
+/**
+ * Using AES-CTR without auth because we don't care if HMAC is overwritten, it will just then return wrong TOTP
+ * This is not primary device for OTP
+ */
+esp_err_t nvram_aes_ctr(const uint8_t *input, uint8_t *output, uint32_t len,
+                        const uint8_t key[16], uint32_t index,
+                        const char *ascii_text, uint32_t text_len) {
+  mbedtls_aes_context aes_ctx;
+  mbedtls_aes_init(&aes_ctx);
+
+  // Initialize the hardware-accelerated AES context with your 128-bit key
+  int ret = mbedtls_aes_setkey_enc(&aes_ctx, key, 128);
+  if (ret != 0) {
+    Serial.printf("Failed to set AES key: -0x%04X\n\r", -ret);
+    mbedtls_aes_free(&aes_ctx);
+    return ESP_FAIL;
+  }
+
+  // Generate our temporary IV based on row layout
+  uint8_t iv[16];
+  generate_nvram_iv(iv, index, ascii_text, text_len);
+
+  // Tracking variables required by Mbed TLS for stream positions
+  size_t nc_off = 0;
+  uint8_t stream_block[16] = {0};
+
+  // Execute the encryption.
+  // This maps exactly to the ESP32's hardware Crypto Engine.
+  ret = mbedtls_aes_crypt_ctr(&aes_ctx, len, &nc_off, iv, stream_block, input,
+                              output);
+
+  mbedtls_aes_free(&aes_ctx);
+
+  if (ret != 0) {
+    Serial.printf("AES-CTR operation failed: -0x%04X\n\r", -ret);
+    return ESP_FAIL;
+  }
+
+  return ESP_OK;
+}
+
+int derive_key_mbedtls_hkdf(const char *pin, const char *mac,
+                            uint8_t *out_key) {
+  const mbedtls_md_info_t *md_info =
+      mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  if (md_info == NULL)
+    return -1;
+
+  unsigned char prk[32]; // Pseudo-random key buffer
+  unsigned char info[] = "Niste-String";
+  unsigned char info_expanded[sizeof(info) + 1];
+
+  // Step 1: HKDF-Extract -> HMAC(salt=MAC, ikm=PIN)
+  int ret = mbedtls_md_hmac(md_info, (const unsigned char *)mac, strlen(mac),
+                            (const unsigned char *)pin, strlen(pin), prk);
+  if (ret != 0)
+    return ret;
+
+  // Step 2: HKDF-Expand -> HMAC(key=PRK, info + 0x01)
+  memcpy(info_expanded, info, sizeof(info));
+  info_expanded[sizeof(info)] = 0x01; // Counter byte
+
+  unsigned char t[32];
+  ret = mbedtls_md_hmac(md_info, prk, sizeof(prk), info_expanded,
+                        sizeof(info_expanded), t);
+  if (ret != 0)
+    return ret;
+
+  // Step 3: Extract the 16 bytes needed
+  memcpy(out_key, t, 16);
+  return 0;
 }
