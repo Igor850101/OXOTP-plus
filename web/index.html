@@ -308,14 +308,6 @@
         <label for="passwordInput">Password:</label>
         <input type="password" id="passwordInput">
 
-        <div id="passwordModeDiv">
-          <label for="passwordModeSelect">Password Mode:</label>
-          <select id="passwordModeSelect">
-            <option value="0">Random</option>
-            <option value="1">Fixed</option>
-          </select>
-        </div>
-
         <button type="button" id="applyWifiButton" class="applyWifiButton">Apply</button>
 
         <h4 class="configTitle">Time</h4>
@@ -770,7 +762,6 @@
     function populateFields(data) {
       document.getElementById('wifiModeSelect').value = data.mode;
       document.getElementById('ssidInput').value = data.ssid;
-      document.getElementById('passwordModeSelect').value = data.passwordMode;
       togglePasswordModeVisibility();
     }
 
@@ -783,9 +774,7 @@
 
     function togglePasswordModeVisibility() {
       const wifiMode = document.getElementById('wifiModeSelect').value;
-      const passwordModeDiv = document.getElementById('passwordModeDiv');
       const ssidInput = document.getElementById('ssidInput');
-      passwordModeDiv.style.display = wifiMode === 'STA' ? 'none' : 'block';
       ssidInput.disabled = wifiMode !== 'STA';
     }
 
@@ -793,13 +782,11 @@
       const wifiMode = document.getElementById('wifiModeSelect').value;
       const ssid = document.getElementById('ssidInput').value;
       const password = document.getElementById('passwordInput').value;
-      const passwordMode = document.getElementById('passwordModeSelect').value;
 
       const payload = {
         mode: wifiMode,
         ssid: ssid,
         password: password,
-        passwordMode: passwordMode
       };
 
       fetch(`${baseUrl}/setWifi`, {
