@@ -8,7 +8,7 @@ Based on work of [@KonradIT](https://github.com/KonradIT)
 
 My improvements for **OXOTP+**
 
-- added PIN on boot, PIN and ESP32 HwId are used to "encrypt" HMAC from Web interface before storing to NVS and to "decrypt" it after reading from NVS, 
+- added PIN on boot, PIN and ESP32 MAC are used to encrypt HMAC from Web interface before storing to NVS and to decrypt it after reading from NVS, 
   incorrect PIN allows to "login", but then wrong TOTP is returned; this also makes possible to have different PINs for different records
 - added NTP time sync: press BtnA while on TIME screen, WiFi connection is required
 - added configuration via serial port, see example in tools/serial-config.c, but any terminal app could be used
@@ -30,5 +30,5 @@ How to enter PIN:
 - in the loop digits from string are shown
 - press once BtnA to select digit
 - double click BtnA to end entering PIN
-- press BtnB to toggle entered PIN display and to reshuffle hint string
+- press BtnB to reshuffle hint string
 - press BtnC to increase digits loop speed

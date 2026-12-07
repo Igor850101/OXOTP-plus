@@ -1189,7 +1189,12 @@ void web_server() {
       int _timeout = jsondata["timeout"];
       if (_timeout <= 0) {
         _timeout = -1;
-      } else {
+      } else if (_timeout < 60) {
+        _timeout = 60;
+      } else if (_timeout > 300) {
+        _timeout = 300;
+      }
+      if (_timeout > 0) {
         _timeout = _timeout * 1000;
       }
 
